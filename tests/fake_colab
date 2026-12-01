@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""A stand-in for Google's `colab` CLI, for tests. No network, no GPU.
+
+State lives in $FAKE_COLAB_DIR/state.json. Behaviour is switched by small files
+in that folder: stop_mode (ok | fail | lie | forget), new_mode (ok | refuse |
+capacity_once), usage_mode (ok | fail). Output formats copy colab-cli 0.8.0.
+"""
+import json
+import os
+import sys
+import time
+
+D = os.environ["FAKE_COLAB_DIR"]
+STATE = os.path.join(D, "state.json")
+
+
+def knob(name, default="ok"):
+    try:
+        return open(os.path.join(D, name)).read().strip() or default
+    except OSError:
+        return default
+
+
+def load():
+    try:
+        return json.load(open(STATE))
+    except OSError:
+        return {"sessions": {}, "balance": 200.0, "rate_per_s": 10.05 / 3600}
+
+
+def save(s):
+    tmp = STATE + ".tmp"
+    json.dump(s, open(tmp, "w"))
+    os.replace(tmp, STATE)
+
+
+def arg(flag, default=None):
+    a = sys.argv
+    return a[a.index(flag) + 1] if flag in a and a.index(flag) + 1 < len(a) else default
+
+
+def main():
+    with open(os.path.join(D, "calls.log"), "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    s = load()
+    name = arg("-s", "default")
+    now = time.time()
+    if cmd == "usage":
+        if knob("usage_mode") == "fail":
+            print("Error: could not reach the backend")
+            return 1
+        burned = sum((now - v["t0"]) * s["rate_per_s"] for v in s["sessions"].values())
+        rate = s["rate_per_s"] * 3600 * len(s["sessions"])
+        print(f"Current balance: {s['balance'] - burned:.2f} compute units\nUsage rate: {rate:.2f}/hr\n"
+              f"Active assignments: {len(s['sessions'])}")
+        return 0
+    if cmd == "sessions":
+        if knob("sessions_mode") == "fail":
+            print("Error: HTTP 503")
+            return 1
+        if not s["sessions"]:
+            print("[colab] No active sessions found on server.")
+            return 0
+        for n, v in s["sessions"].items():
+            shown = "?" if v.get("forgotten") else n
+            print(f"[{shown}] {v['endpoint']} | Hardware: G4 | Shape: Standard | Variant: GPU")
+        return 0
+    if cmd == "status":
+        v = s["sessions"].get(name)
+        print(f"[{name}] {v['endpoint']} | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE" if v
+              else f"[colab] Session '{name}' not found.")
+        return 0
+    if cmd == "new":
+        mode = knob("new_mode")
+        if mode == "refuse":
+            print("Error: Allocation refused: HTTP 412 precondition failed (not entitled to G4)")
+            return 1
+        if mode == "capacity_once":
+            open(os.path.join(D, "new_mode"), "w").write("ok")
+            print("Error: 503 Service Unavailable")
+            return 1
+        s["sessions"][name] = {"endpoint": f"gpu-g4-{len(s['sessions'])}-{int(now)}", "t0": now}
+        save(s)
+        print(f"[colab] Session '{name}' created.")
+        return 0
+    if cmd == "stop":
+        mode = knob("stop_mode")
+        if mode == "fail":
+            print("Error: HTTP 500 from the backend")
+            return 1
+        if mode == "lie":
+            print("[colab] Session terminated.")
+            return 0
+        if mode == "forget":
+            if name in s["sessions"]:
+                s["sessions"][name]["forgotten"] = True
+                save(s)
+            print(f"[colab] Session '{name}' not found.")
+            return 0
+        v = s["sessions"].pop(name, None)
+        if v:
+            s["balance"] -= (now - v["t0"]) * s["rate_per_s"]
+            save(s)
+            print("[colab] Session terminated.")
+        else:
+            print(f"[colab] Session '{name}' not found.")
+        return 0
+    if cmd == "exec":
+        print("g4guard deadman armed (grace 3600 s, max age 600 s)" if knob("exec_mode") == "ok" else "Error: kernel busy")
+        return 0 if knob("exec_mode") == "ok" else 1
+    print(f"fake colab: unknown command {cmd!r}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

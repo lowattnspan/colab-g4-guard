@@ -1,0 +1,10 @@
+#!/bin/sh
+# Finds the repo from this file's real location (following symlinks), so it works
+# from any folder and when the path has spaces in it.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink -- "$self") || exit 1
+  case $link in /*) self=$link ;; *) self=$(dirname -- "$self")/$link ;; esac
+done
+here=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd) || exit 1
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m g4guard "$@"
